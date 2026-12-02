@@ -1,6 +1,6 @@
 // Pipeline de infraestructura: valida el codigo de Terraform, la configuracion de despliegue
-// y monitoreo, y la analiza con Semgrep antes de aplicarla en AWS.
-// No usa credenciales de AWS: terraform validate trabaja sin conectarse a la nube.
+// y monitoreo, y la analiza con Semgrep antes de aplicarla.
+// terraform validate no se conecta al motor de Docker: solo revisa el codigo.
 pipeline {
     agent any
 
@@ -69,7 +69,7 @@ pipeline {
                     semgrep scan --metrics=off --disable-version-check \
                       --config p/terraform --config p/dockerfile --config p/docker-compose --config p/secrets \
                       --json --output infra/reportes/semgrep.json \
-                      infra docker-compose.aws.yml docker-compose.despliegue.yml database/Dockerfile \
+                      infra docker-compose.despliegue.yml database/Dockerfile \
                       Ejercicio5MyAPIGestor/Dockerfile Ejercicio5Cliente/Dockerfile
                 '''
                 script {

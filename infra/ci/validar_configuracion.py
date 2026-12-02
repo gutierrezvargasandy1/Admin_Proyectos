@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Valida la configuracion de despliegue y monitoreo antes de llevarla a la nube.
+"""Valida la configuracion de infraestructura y monitoreo antes de aplicarla.
 
 Revisa que los YAML y JSON sean validos y aplica reglas propias del proyecto:
-  - cada servicio de docker-compose.aws.yml tiene limite de memoria, politica de reinicio y rotacion de registros;
-  - solo el cliente web se publica en todas las interfaces; Prometheus y Grafana solo en 127.0.0.1;
-  - no hay contrasenas escritas en el compose (se leen del archivo .env);
+  - cada contenedor declarado en Terraform tiene limite de memoria, reinicio automatico
+    y rotacion de registros;
+  - solo el cliente web se publica en todas las interfaces; los demas puertos solo en 127.0.0.1;
+  - las contrasenas se leen de variables marcadas como sensibles, nunca escritas en el codigo;
   - cada regla de alerta tiene duracion, severidad y resumen.
 Codigo de salida 0 si todo cumple, 1 si hay errores.
 """
@@ -16,6 +17,7 @@ import sys
 import yaml
 
 RAIZ = pathlib.Path(__file__).resolve().parents[2]
+TERRAFORM = RAIZ / "infra" / "terraform"
 errores = []
 
 
@@ -33,8 +35,22 @@ def cargar_yaml(ruta):
         return None
 
 
+def bloques(texto, encabezado):
+    """Devuelve (nombre, cuerpo) de cada bloque `encabezado "nombre" {` respetando llaves anidadas."""
+    for coincidencia in re.finditer(encabezado + r'\s+"([\w-]+)"\s*\{', texto):
+        nivel, inicio = 1, coincidencia.end()
+        for i in range(inicio, len(texto)):
+            if texto[i] == "{":
+                nivel += 1
+            elif texto[i] == "}":
+                nivel -= 1
+                if nivel == 0:
+                    yield coincidencia.group(1), texto[inicio:i]
+                    break
+
+
 print("1. Sintaxis de archivos YAML y JSON")
-for ruta in sorted([*RAIZ.glob("docker-compose*.yml"), *RAIZ.glob("infra/monitoreo/**/*.yml")]):
+for ruta in sorted(RAIZ.glob("infra/monitoreo/**/*.yml")):
     revisar(cargar_yaml(ruta) is not None, f"{ruta.relative_to(RAIZ)}")
 for ruta in sorted(RAIZ.glob("infra/monitoreo/**/*.json")):
     try:
@@ -43,20 +59,29 @@ for ruta in sorted(RAIZ.glob("infra/monitoreo/**/*.json")):
     except ValueError as exc:
         revisar(False, f"{ruta.relative_to(RAIZ)}: JSON invalido ({exc})")
 
-print("2. Reglas del despliegue en AWS (docker-compose.aws.yml)")
-compose = cargar_yaml(RAIZ / "docker-compose.aws.yml") or {}
-for nombre, servicio in compose.get("services", {}).items():
-    revisar("mem_limit" in servicio, f"{nombre}: tiene limite de memoria")
-    revisar(servicio.get("restart") == "unless-stopped", f"{nombre}: se reinicia solo (unless-stopped)")
-    revisar(servicio.get("logging", {}).get("options", {}).get("max-size") is not None, f"{nombre}: rota sus registros")
-    for puerto in servicio.get("ports", []):
-        publico = not str(puerto).startswith("127.0.0.1:")
-        revisar(not publico or nombre == "gestor-cliente", f"{nombre}: puerto {puerto} {'publico' if publico else 'solo local'}")
-    for clave, valor in (servicio.get("environment") or {}).items():
-        if re.search(r"PASSWORD", clave):
-            revisar(str(valor).startswith("${"), f"{nombre}: {clave} se lee del archivo .env")
+print("2. Reglas de los contenedores declarados en Terraform")
+codigo = "\n".join(p.read_text(encoding="utf-8") for p in sorted(TERRAFORM.glob("*.tf")))
+contenedores = list(bloques(codigo, r'resource\s+"docker_container"'))
+revisar(len(contenedores) >= 8, f"{len(contenedores)} recursos docker_container declarados")
+for nombre, cuerpo in contenedores:
+    revisar(re.search(r"^\s*memory\s*=", cuerpo, re.M) is not None, f"{nombre}: tiene limite de memoria")
+    revisar(re.search(r'^\s*restart\s*=\s*"unless-stopped"', cuerpo, re.M) is not None, f"{nombre}: se reinicia solo (unless-stopped)")
+    revisar(re.search(r'^\s*log_driver\s*=\s*"json-file"', cuerpo, re.M) is not None and "log_opts" in cuerpo, f"{nombre}: rota sus registros")
+    for puerto in re.findall(r"ports\s*\{([^}]*)\}", cuerpo):
+        local = re.search(r'ip\s*=\s*"127\.0\.0\.1"', puerto) is not None
+        externo = re.search(r"external\s*=\s*([\w.]+)", puerto)
+        etiqueta = externo.group(1) if externo else "?"
+        revisar(local or nombre == "cliente", f"{nombre}: puerto {etiqueta} {'solo local' if local else 'publico'}")
+    for variable in re.findall(r'"[A-Z_]*PASSWORD[A-Z_]*=([^"]*)"', cuerpo):
+        revisar(variable.startswith("${var."), f"{nombre}: contrasena tomada de una variable")
 
-print("3. Reglas de alerta de Prometheus")
+print("3. Variables con contrasenas")
+for nombre, cuerpo in bloques(codigo, r"variable"):
+    if "password" in nombre:
+        revisar(re.search(r"^\s*sensitive\s*=\s*true", cuerpo, re.M) is not None, f"{nombre}: marcada como sensible")
+        revisar(re.search(r"^\s*default\s*=", cuerpo, re.M) is None, f"{nombre}: sin valor por defecto en el codigo")
+
+print("4. Reglas de alerta de Prometheus")
 alertas = cargar_yaml(RAIZ / "infra/monitoreo/prometheus/alertas.yml") or {}
 total = 0
 for grupo in alertas.get("groups", []):
