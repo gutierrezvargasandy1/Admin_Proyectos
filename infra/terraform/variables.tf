@@ -1,51 +1,62 @@
-variable "region" {
-  description = "Region de AWS donde se crea la infraestructura"
+variable "docker_host" {
+  description = "Motor de Docker (Docker Desktop en Windows: npipe; en Linux: unix:///var/run/docker.sock)"
   type        = string
-  default     = "us-east-1"
+  default     = "npipe:////./pipe/docker_engine"
 }
 
-variable "tipo_instancia" {
-  description = "Tipo de instancia EC2 (t3.small: 2 vCPU y 2 GB de RAM, incluido en el plan gratuito)"
+variable "version_imagenes" {
+  description = "Etiqueta de las imagenes propias (gestor-db, gestor-api y gestor-cliente)"
   type        = string
-  default     = "t3.small"
+  default     = "1.0"
 }
 
-variable "disco_gb" {
-  description = "Tamano del disco raiz en GB"
+variable "puerto_cliente" {
+  description = "Puerto del equipo donde se publica el cliente web"
   type        = number
-  default     = 20
+  default     = 8092
 }
 
-variable "mi_ip_cidr" {
-  description = "IP publica del administrador en formato CIDR (ej. 201.10.20.30/32). Solo esta IP puede entrar por SSH"
+variable "db_usuario" {
+  description = "Usuario de MariaDB que usa la API"
   type        = string
+  default     = "gestor"
+}
+
+variable "db_root_password" {
+  description = "Contrasena de root de MariaDB"
+  type        = string
+  sensitive   = true
 
   validation {
-    condition     = can(cidrhost(var.mi_ip_cidr, 0)) && endswith(var.mi_ip_cidr, "/32")
-    error_message = "mi_ip_cidr debe ser una sola IP con mascara /32, por ejemplo 201.10.20.30/32."
+    condition     = length(var.db_root_password) >= 12
+    error_message = "La contrasena de root debe tener al menos 12 caracteres."
   }
 }
 
-variable "ruta_llave_publica" {
-  description = "Ruta de la llave publica SSH que se registra en AWS (la privada nunca sale del equipo)"
+variable "db_password" {
+  description = "Contrasena del usuario de la aplicacion en MariaDB"
   type        = string
-  default     = "~/.ssh/gestor_aws.pub"
+  sensitive   = true
+
+  validation {
+    condition     = length(var.db_password) >= 12
+    error_message = "La contrasena de la base de datos debe tener al menos 12 caracteres."
+  }
 }
 
-variable "repo_url" {
-  description = "Repositorio que se clona en la maquina virtual"
+variable "grafana_admin_password" {
+  description = "Contrasena del usuario admin de Grafana"
   type        = string
-  default     = "https://github.com/gutierrezvargasandy1/Admin_Proyectos.git"
+  sensitive   = true
+
+  validation {
+    condition     = length(var.grafana_admin_password) >= 12
+    error_message = "La contrasena de Grafana debe tener al menos 12 caracteres."
+  }
 }
 
-variable "rama" {
-  description = "Rama del repositorio que se despliega"
-  type        = string
-  default     = "main"
-}
-
-variable "responsable" {
-  description = "Nombre del responsable (etiqueta de los recursos)"
-  type        = string
-  default     = "Jose Andres Gutierrez Vargas"
+variable "publicar_ci" {
+  description = "Si es true, publica Jenkins y SonarQube con sus propios tuneles de Cloudflare"
+  type        = bool
+  default     = false
 }

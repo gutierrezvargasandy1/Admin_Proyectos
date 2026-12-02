@@ -1,8 +1,11 @@
-# Copia este archivo como terraform.tfvars (no se sube a GitHub) y escribe tu IP publica.
-# Para obtenerla en PowerShell:  (Invoke-RestMethod https://checkip.amazonaws.com).Trim()
-mi_ip_cidr = "0.0.0.0/32"
+# Copia este archivo como terraform.tfvars (no se sube a GitHub) y escribe contrasenas propias
+# de al menos 12 caracteres. Terraform guarda estos valores en terraform.tfstate, que tampoco se sube.
+db_root_password       = ""
+db_password            = ""
+grafana_admin_password = ""
 
 # Valores opcionales (ya tienen un valor por defecto)
-# region         = "us-east-1"
-# tipo_instancia = "t3.small"
-# disco_gb       = 20
+# db_usuario       = "gestor"
+# puerto_cliente   = 8092
+# version_imagenes = "1.0"
+# publicar_ci      = true   # publica tambien Jenkins y SonarQube con tuneles de Cloudflare

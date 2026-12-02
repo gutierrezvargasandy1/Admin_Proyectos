@@ -2,23 +2,14 @@ terraform {
   required_version = ">= 1.9.0"
 
   required_providers {
-    aws = {
-      source  = "hashicorp/aws"
-      version = "~> 6.0"
+    docker = {
+      source  = "kreuzwerker/docker"
+      version = "~> 4.6"
     }
   }
 }
 
-provider "aws" {
-  region = var.region
-
-  # Etiquetas que se aplican a todos los recursos creados por Terraform
-  default_tags {
-    tags = {
-      Proyecto    = "GestorDeProyectos"
-      Gestionado  = "Terraform"
-      Responsable = var.responsable
-      Unidad      = "U3-DevOps"
-    }
-  }
+# Motor de Docker donde se crea la infraestructura (Docker Desktop del equipo servidor)
+provider "docker" {
+  host = var.docker_host
 }

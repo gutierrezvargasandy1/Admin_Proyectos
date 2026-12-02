@@ -1,26 +1,86 @@
 # Infraestructura y operación del Gestor de Proyectos
 
-| Carpeta / archivo | Contenido |
+Todo el entorno se declara con Terraform usando el proveedor de Docker: redes, volúmenes,
+los tres microservicios, el túnel de Cloudflare y la pila de monitoreo. Se ejecuta en un
+equipo con Docker Desktop y el cliente web queda publicado en internet por HTTPS mediante
+un túnel rápido de Cloudflare (`*.trycloudflare.com`).
+
+| Carpeta | Contenido |
 |---|---|
-| `terraform/` | Infraestructura como código en AWS: instancia EC2 Ubuntu 24.04 (t3.small), IP elástica, grupo de seguridad, llave SSH y aprovisionamiento con cloud-init (Docker, Compose y swap). |
-| `../docker-compose.aws.yml` | Servicios que corren en la instancia: MariaDB, API, cliente web, túnel de Cloudflare, Prometheus, node-exporter, blackbox-exporter y Grafana. |
-| `monitoreo/prometheus/` | Objetivos de Prometheus (`prometheus.yml`) y 9 reglas de alerta (`alertas.yml`). |
-| `monitoreo/blackbox/` | Módulos de sondeo HTTP y TCP. |
-| `monitoreo/grafana/` | Fuente de datos y tablero «Gestor de Proyectos - Operación», cargados al iniciar Grafana. |
-| `k6/prueba-carga.js` | Prueba de carga: inicio de sesión y consulta de proyectos y tareas con 5 a 20 usuarios virtuales. |
-| `scripts/desplegar.sh` | Actualiza el código, construye las imágenes y levanta los contenedores en la instancia. |
-| `scripts/exportar-logs.sh` | Guarda en `evidencias/` el estado, el consumo y los registros de los contenedores. |
-| `ci/` | Validación de la configuración y umbral de Semgrep usados por Jenkins. |
-| `Jenkinsfile` | Pipeline de infraestructura: `terraform fmt`, `terraform validate`, validación de la configuración y Semgrep. |
+| `terraform/` | Infraestructura como código (proveedor `kreuzwerker/docker`) |
+| `monitoreo/` | Configuración de Prometheus, reglas de alerta, Blackbox Exporter y Grafana |
+| `ci/` | Validador de configuración y umbral de Semgrep usados por Jenkins |
+| `k6/` | Prueba de carga |
+| `scripts/` | Despliegue y exportación de registros (PowerShell) |
+| `Jenkinsfile` | Pipeline de la infraestructura: `terraform validate`, validador y Semgrep |
 
-## Puertos
+## Requisitos
 
-| Servicio | Puerto | Acceso |
+- Docker Desktop en ejecución
+- Terraform 1.9 o superior (`winget install --id Hashicorp.Terraform -e`)
+- Si estaba levantado el despliegue de la unidad anterior, detenerlo antes, porque usa los
+  mismos nombres de contenedor: `docker compose -f docker-compose.despliegue.yml down`
+
+## Despliegue
+
+```powershell
+cd infra\terraform
+copy terraform.tfvars.example terraform.tfvars   # escribir las contraseñas (12 caracteres o más)
+cd ..\..
+powershell -ExecutionPolicy Bypass -File .\infra\scripts\desplegar.ps1
+```
+
+El script construye `gestor-db:1.0`, `gestor-api:1.0` y `gestor-cliente:1.0`, ejecuta
+`terraform init` y `terraform apply`, y muestra la URL pública. Paso a paso:
+
+```powershell
+docker build -t gestor-db:1.0 database
+docker build -t gestor-api:1.0 Ejercicio5MyAPIGestor
+docker build -t gestor-cliente:1.0 Ejercicio5Cliente
+cd infra\terraform
+terraform init
+terraform validate
+terraform plan -out plan.tfplan
+terraform apply plan.tfplan
+terraform output
+docker logs gestor-tunel
+```
+
+Al reconstruir una imagen propia cambia su identificador y el siguiente `terraform apply`
+recrea solo ese contenedor. `terraform destroy` elimina contenedores, redes y volúmenes.
+
+## Contenedores y puertos
+
+| Contenedor | Función | Puerto en el equipo |
 |---|---|---|
-| Cliente web | 80 → 8082 | Público (HTTP) y túnel HTTPS de Cloudflare |
-| API REST | 8081 | Solo red interna de Docker |
-| Actuator API / cliente | 9081 / 9082 | Solo red interna (Prometheus) |
-| MariaDB | 3306 | Solo red interna |
-| Prometheus | 9090 | 127.0.0.1 de la instancia (túnel SSH) |
-| Grafana | 3000 | 127.0.0.1 de la instancia (túnel SSH) |
-| SSH | 22 | Solo la IP del administrador |
+| gestor-db | MariaDB 10.11 con migraciones Flyway | 127.0.0.1:3308 |
+| gestor-api | API REST (Spring Boot); métricas en 9081 | 127.0.0.1:8091 |
+| gestor-cliente | Cliente web (Thymeleaf); métricas en 9082 | 8092 |
+| gestor-tunel | Túnel de Cloudflare hacia gestor-cliente | sin puerto |
+| prometheus | Recolección de métricas y evaluación de alertas | 127.0.0.1:9090 |
+| node-exporter | Métricas del servidor (CPU, memoria, disco, red) | sin puerto |
+| blackbox-exporter | Sondeos HTTP y TCP | sin puerto |
+| grafana | Tablero "Gestor de Proyectos - Operación" | 127.0.0.1:3000 |
+
+Solo el cliente web se publica a internet, y únicamente a través del túnel. La API, la base
+de datos y el monitoreo escuchan en 127.0.0.1. Con `publicar_ci = true` se crean además
+`gestor-tunel-jenkins` y `gestor-tunel-sonar` para Jenkins (8080) y SonarQube (9000).
+
+## Operación
+
+- URL pública: `docker logs gestor-tunel`. Cambia cada vez que el contenedor se reinicia.
+- Los contenedores tienen `restart = unless-stopped`: al encender el equipo y abrir Docker
+  Desktop vuelven solos. El equipo debe estar encendido para que la URL responda.
+- Registros: `powershell -ExecutionPolicy Bypass -File .\infra\scripts\exportar-logs.ps1`
+  genera `evidencias\logs_<fecha>.txt` con estado, consumo y registros de cada contenedor.
+- Recargar Prometheus tras editar reglas: `terraform apply` vuelve a subir los archivos.
+
+## Prueba de carga
+
+```powershell
+docker run --rm -i -p 5665:5665 -v "${PWD}\infra\k6:/k6" -e BASE_URL=https://<tunel>.trycloudflare.com `
+  -e K6_WEB_DASHBOARD=true -e K6_WEB_DASHBOARD_EXPORT=/k6/resultados/reporte-k6.html `
+  grafana/k6:1.8.3 run --summary-export=/k6/resultados/resumen-k6.json /k6/prueba-carga.js
+```
+
+Para medir sin el túnel se usa `BASE_URL=http://host.docker.internal:8092`.

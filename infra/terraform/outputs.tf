@@ -1,29 +1,40 @@
-output "ip_publica" {
-  description = "IP elastica de la instancia"
-  value       = aws_eip.gestor.public_ip
+output "url_local" {
+  description = "Cliente web en este equipo"
+  value       = "http://localhost:${var.puerto_cliente}/login"
 }
 
-output "id_instancia" {
-  description = "Identificador de la instancia EC2"
-  value       = aws_instance.gestor.id
+output "url_grafana" {
+  description = "Tablero de Grafana (solo en este equipo)"
+  value       = "http://localhost:3000"
 }
 
-output "ami_utilizada" {
-  description = "AMI de Ubuntu 24.04 con la que se creo la instancia"
-  value       = aws_instance.gestor.ami
+output "url_prometheus" {
+  description = "Prometheus (solo en este equipo)"
+  value       = "http://localhost:9090"
 }
 
-output "url_aplicacion" {
-  description = "Cliente web publicado por HTTP"
-  value       = "http://${aws_eip.gestor.public_ip}"
+locals {
+  contenedores = concat(
+    [
+      docker_container.db.name,
+      docker_container.api.name,
+      docker_container.cliente.name,
+      docker_container.tunel.name,
+      docker_container.prometheus.name,
+      docker_container.node_exporter.name,
+      docker_container.blackbox.name,
+      docker_container.grafana.name,
+    ],
+    [for t in docker_container.tunel_ci : t.name],
+  )
 }
 
-output "comando_ssh" {
-  description = "Conexion SSH a la instancia"
-  value       = "ssh -i ~/.ssh/gestor_aws ubuntu@${aws_eip.gestor.public_ip}"
+output "contenedores" {
+  description = "Contenedores creados por Terraform"
+  value       = local.contenedores
 }
 
-output "comando_tunel_monitoreo" {
-  description = "Tunel SSH para abrir Grafana (localhost:3000) y Prometheus (localhost:9090)"
-  value       = "ssh -i ~/.ssh/gestor_aws -N -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 ubuntu@${aws_eip.gestor.public_ip}"
+output "comando_url_publica" {
+  description = "Comando para ver la URL HTTPS que asigna Cloudflare"
+  value       = "docker logs gestor-tunel"
 }

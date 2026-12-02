@@ -1,10 +1,10 @@
-# Prometheus del Gestor de Proyectos (instancia EC2)
+# Prometheus del Gestor de Proyectos (infraestructura en Docker creada con Terraform)
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
   external_labels:
     proyecto: gestor-proyectos
-    entorno: aws-ec2
+    entorno: docker-terraform
 
 rule_files:
   - /etc/prometheus/alertas.yml
