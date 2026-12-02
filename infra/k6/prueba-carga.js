@@ -2,9 +2,9 @@
 // Simula usuarios que inician sesion y consultan sus proyectos y tareas a traves del cliente web,
 // por lo que cada peticion recorre las tres capas: cliente -> API -> MariaDB.
 //
-// Ejecucion (desde la raiz del repositorio, con Docker):
-//   docker run --rm -i -v "${PWD}/infra/k6:/k6" -e BASE_URL=http://<IP_PUBLICA> \
-//     -e K6_WEB_DASHBOARD=true -e K6_WEB_DASHBOARD_EXPORT=/k6/resultados/reporte-k6.html \
+// Ejecucion en PowerShell, desde la raiz del repositorio (BASE_URL = URL publica del tunel):
+//   docker run --rm -i -p 5665:5665 -v "${PWD}\infra\k6:/k6" -e BASE_URL=https://<tunel>.trycloudflare.com `
+//     -e K6_WEB_DASHBOARD=true -e K6_WEB_DASHBOARD_EXPORT=/k6/resultados/reporte-k6.html `
 //     grafana/k6:1.8.3 run --summary-export=/k6/resultados/resumen-k6.json /k6/prueba-carga.js
 import http from 'k6/http';
 import { check, group, sleep } from 'k6';
