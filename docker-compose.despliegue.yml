@@ -1,32 +1,69 @@
-# Despliegue del Gestor de Proyectos con las imagenes Docker de los microservicios.
+# Despliegue completo del Gestor de Proyectos con Docker Compose.
+# Levanta los mismos 8 contenedores que declara Terraform (infra/terraform), con las mismas
+# imagenes, puertos, limites de memoria, healthchecks y rotacion de registros.
 #
-#   gestor-db       MariaDB 10.11 con el esquema y los datos semilla (imagen propia)
-#   gestor-api      API REST Spring Boot (Java 21)              -> red interna, puerto 8081
-#   gestor-cliente  Cliente web Spring Boot + Thymeleaf (Java 21) -> puerto 8082
-#   gestor-tunel    Cloudflare Tunnel: publica el cliente en una URL https://*.trycloudflare.com
+#   gestor-db          MariaDB 10.11 con el esquema y los datos semilla (imagen propia)
+#   gestor-api         API REST Spring Boot (Java 21); metricas en el puerto 9081
+#   gestor-cliente     Cliente web Spring Boot + Thymeleaf (Java 21); metricas en el puerto 9082
+#   gestor-tunel       Cloudflare Tunnel: publica el cliente en una URL https://*.trycloudflare.com
+#   prometheus         Recoleccion de metricas y evaluacion de las reglas de alerta
+#   node-exporter      CPU, memoria y disco de la maquina virtual de Docker Desktop
+#   blackbox-exporter  Sondeos HTTP al cliente y a la API, y TCP a MariaDB
+#   grafana            Tablero "Gestor de Proyectos - Operacion"
+#   tunel-jenkins      (opcional, perfil "ci") tunel hacia Jenkins   (puerto 8080 de este equipo)
+#   tunel-sonar        (opcional, perfil "ci") tunel hacia SonarQube (puerto 9000 de este equipo)
 #
-# Es independiente del docker-compose.yml de CI (Jenkins, SonarQube, MariaDB de pruebas):
-# usa otro nombre de proyecto, otra red y otro volumen, y no toca nada de Cloudflare
-# (Pages, R2) porque el tunel rapido no necesita configuracion en la cuenta.
+# Compose y Terraform usan los mismos nombres de contenedor y los mismos volumenes de datos:
+# se usa uno u otro, no los dos a la vez (DESPLIEGUE.md explica como cambiar de uno a otro).
+# Es independiente del docker-compose.yml de CI (Jenkins, SonarQube, MariaDB de pruebas) y no
+# toca nada de la cuenta de Cloudflare (Pages, R2): el tunel rapido no necesita configuracion.
 #
-# Uso:
-#   copy .env.example .env      (y define las contrasenas)
+# Uso, desde la raiz del repositorio:
+#   copy .env.example .env      (y define las tres contrasenas)
 #   docker compose -f docker-compose.despliegue.yml up -d --build
+#   docker compose -f docker-compose.despliegue.yml ps
 #   docker logs gestor-tunel    (muestra la URL publica)
+#
+# Tuneles de Jenkins y SonarQube (solo cuando se van a mostrar; Jenkins y SonarQube se
+# levantan con docker-compose.yml):
+#   docker compose -f docker-compose.despliegue.yml --profile ci up -d tunel-jenkins tunel-sonar
+#   docker logs tunel-jenkins   /   docker logs tunel-sonar
+#   docker rm -f tunel-jenkins tunel-sonar      (apagarlos al terminar)
 
 name: gestor-proyectos
 
+# Ajustes comunes a todos los contenedores: reinicio automatico y registros con rotacion
+# (3 archivos de 10 MB por contenedor)
+x-comun: &comun
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
 services:
+
+  # ---------------------------------------------------------------- microservicios
+
   gestor-db:
+    <<: *comun
     build: ./database
     image: gestor-db:1.0
     container_name: gestor-db
-    restart: unless-stopped
+    mem_limit: 256m
+    command: ["--innodb-buffer-pool-size=64M", "--performance-schema=OFF", "--max-connections=60"]
     environment:
       MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Define DB_ROOT_PASSWORD en el archivo .env}
       MARIADB_DATABASE: db_cbtis
       MARIADB_USER: ${DB_USER:-gestor}
       MARIADB_PASSWORD: ${DB_PASSWORD:?Define DB_PASSWORD en el archivo .env}
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 10
     volumes:
       - gestor-db-data:/var/lib/mysql
     ports:
@@ -35,14 +72,21 @@ services:
       - gestor-net
 
   gestor-api:
+    <<: *comun
     build: ./Ejercicio5MyAPIGestor
     image: gestor-api:1.0
     container_name: gestor-api
-    restart: unless-stopped
+    mem_limit: 512m
     environment:
       DB_URL: jdbc:mariadb://gestor-db:3306/db_cbtis
       DB_USER: ${DB_USER:-gestor}
-      DB_PASSWORD: ${DB_PASSWORD}
+      DB_PASSWORD: ${DB_PASSWORD:?Define DB_PASSWORD en el archivo .env}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:9081/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 10
     depends_on:
       gestor-db:
         condition: service_healthy
@@ -52,13 +96,20 @@ services:
       - gestor-net
 
   gestor-cliente:
+    <<: *comun
     build: ./Ejercicio5Cliente
     image: gestor-cliente:1.0
     container_name: gestor-cliente
-    restart: unless-stopped
+    mem_limit: 448m
     environment:
       API_URL: http://gestor-api:8081
       SERVER_FORWARDHEADERSSTRATEGY: native   # respeta X-Forwarded-Proto (https) que envia el tunel
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:9082/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 10
     depends_on:
       gestor-api:
         condition: service_healthy
@@ -67,20 +118,140 @@ services:
     networks:
       - gestor-net
 
+  # ---------------------------------------------------------------- publicacion en internet
+
+  # Tunel rapido de Cloudflare: conexion de salida, HTTPS y sin abrir puertos del modem
   gestor-tunel:
-    image: cloudflare/cloudflared:latest
+    <<: *comun
+    image: cloudflare/cloudflared:2026.11.2
     container_name: gestor-tunel
-    restart: unless-stopped
-    command: tunnel --no-autoupdate --url http://gestor-cliente:8082
+    mem_limit: 64m
+    command: ["tunnel", "--no-autoupdate", "--url", "http://gestor-cliente:8082"]
     depends_on:
       gestor-cliente:
         condition: service_healthy
     networks:
       - gestor-net
 
+  # ---------------------------------------------------------------- monitoreo
+  # La configuracion se monta en solo lectura desde infra/monitoreo; si un archivo cambia,
+  # basta con reiniciar el contenedor (docker restart prometheus, por ejemplo).
+  # Prometheus y Grafana solo escuchan en 127.0.0.1 de este equipo.
+
+  prometheus:
+    <<: *comun
+    image: prom/prometheus:v3.16.0
+    container_name: prometheus
+    mem_limit: 384m
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=512MB
+      - --web.enable-lifecycle
+    volumes:
+      - ./infra/monitoreo/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infra/monitoreo/prometheus/alertas.yml:/etc/prometheus/alertas.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    networks:
+      - gestor-net
+      - monitoreo
+
+  # Recursos de la maquina virtual de Docker Desktop: CPU, memoria, disco y red
+  node-exporter:
+    <<: *comun
+    image: prom/node-exporter:v1.12.1
+    container_name: node-exporter
+    mem_limit: 48m
+    pid: host
+    command: ["--path.rootfs=/host"]
+    volumes:
+      - type: bind
+        source: /
+        target: /host
+        read_only: true
+    networks:
+      - monitoreo
+
+  blackbox-exporter:
+    <<: *comun
+    image: prom/blackbox-exporter:v0.29.1
+    container_name: blackbox-exporter
+    mem_limit: 48m
+    volumes:
+      - ./infra/monitoreo/blackbox/blackbox.yml:/etc/blackbox_exporter/config.yml:ro
+    networks:
+      - gestor-net
+      - monitoreo
+
+  grafana:
+    <<: *comun
+    image: grafana/grafana:12.4.15
+    container_name: grafana
+    mem_limit: 192m
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Define GRAFANA_ADMIN_PASSWORD en el archivo .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/provisioning/dashboards/gestor-operacion.json
+    volumes:
+      - ./infra/monitoreo/grafana/provisioning/datasources/prometheus.yml:/etc/grafana/provisioning/datasources/prometheus.yml:ro
+      - ./infra/monitoreo/grafana/provisioning/dashboards/tableros.yml:/etc/grafana/provisioning/dashboards/tableros.yml:ro
+      - ./infra/monitoreo/grafana/dashboards/gestor-operacion.json:/etc/grafana/provisioning/dashboards/gestor-operacion.json:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+    networks:
+      - monitoreo
+
+  # ---------------------------------------------------------------- tuneles opcionales de CI
+  # Solo arrancan con --profile ci. Jenkins y SonarQube viven en otro proyecto
+  # (docker-compose.yml, red ci-net), asi que el tunel llega a ellos por los puertos que
+  # publica este equipo (host.docker.internal). No se conectan a gestor-net: no necesitan
+  # ver la API ni la base de datos.
+
+  tunel-jenkins:
+    <<: *comun
+    image: cloudflare/cloudflared:2026.11.2
+    container_name: tunel-jenkins
+    profiles: ["ci"]
+    mem_limit: 64m
+    command: ["tunnel", "--no-autoupdate", "--url", "http://host.docker.internal:8080"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  tunel-sonar:
+    <<: *comun
+    image: cloudflare/cloudflared:2026.11.2
+    container_name: tunel-sonar
+    profiles: ["ci"]
+    mem_limit: 64m
+    command: ["tunnel", "--no-autoupdate", "--url", "http://host.docker.internal:9000"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+# Los volumenes llevan el mismo nombre que los que crea Terraform, asi que los datos de la
+# base, el historial de Prometheus y Grafana se conservan al cambiar de Terraform a Compose.
+# Si ya existen, Compose muestra un aviso ("already exists but was not created by Docker
+# Compose") y los usa; es lo esperado.
 volumes:
   gestor-db-data:
+    name: gestor-db-data
+  prometheus-data:
+    name: prometheus-data
+  grafana-data:
+    name: grafana-data
 
+# Las redes son propias de Compose (gestor-proyectos_gestor-net y gestor-proyectos_monitoreo)
+# para no chocar con las que crea Terraform; los contenedores se encuentran por nombre igual.
 networks:
   gestor-net:
+    driver: bridge
+  monitoreo:
     driver: bridge
